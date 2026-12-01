@@ -75,3 +75,6 @@ spec:
   resources:
     requests: { cpu: 50m, memory: 256Mi }
     limits: { memory: 640Mi }
+
+  # 0 = straight to fast shutdown; the 180 s default outlasts the node's shutdown budget.
+  smartShutdownTimeout: 0
