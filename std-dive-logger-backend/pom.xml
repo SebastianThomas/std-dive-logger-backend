@@ -303,7 +303,7 @@
             <dependency>
                 <groupId>com.garmin</groupId>
                 <artifactId>fit</artifactId>
-                <version>21.222.0</version>
+                <version>21.223.0</version>
             </dependency>
 
             <!-- Offline lat/lon -> IANA timezone lookup, for correcting dive-computer exports
@@ -311,7 +311,7 @@
             <dependency>
                 <groupId>net.iakovlev</groupId>
                 <artifactId>timeshape</artifactId>
-                <version>2026b.29</version>
+                <version>2026f.30</version>
             </dependency>
 
             <dependency>
