@@ -6,3 +6,14 @@ resources:
   # Off-site standby on the Pi. Dev only for now - prod gets its own copy of
   # this file when that namespace exists.
   - cluster-dr.yaml
+patches:
+  # Only the dev Cluster has a standby, so only it keeps extra WAL for it. The default 512MB lasts about
+  # 2.7 h (a segment is forced every 5 min), and a longer Pi outage means a re-clone; 10GB is about 2 days.
+  - target:
+      kind: Cluster
+      name: std-dive-logger-db
+    patch: |-
+      - op: add
+        path: /spec/postgresql/parameters
+        value:
+          wal_keep_size: 10GB
