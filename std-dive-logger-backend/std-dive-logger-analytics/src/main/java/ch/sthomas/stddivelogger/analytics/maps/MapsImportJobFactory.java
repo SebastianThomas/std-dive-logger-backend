@@ -46,6 +46,13 @@ public class MapsImportJobFactory {
     public static final String KIND_LABEL = "std-dive-logger/import-source";
 
     /**
+     * Cluster-wide priority class from homelab-infra (kubernetes/infrastructure/resource-policy):
+     * under memory pressure the kubelet evicts these Jobs before the services they share a node
+     * with.
+     */
+    public static final String PRIORITY_CLASS = "batch-low";
+
+    /**
      * Loads CGAZ layer $2 of $1 into staging table $3. CRS assigned (the GeoPackages declare none);
      * {@code -makevalid} runs GEOS in the Job, not Postgres (ST_MakeValid on whole countries
      * OOM-killed the DB); schema-qualified -nln so -overwrite finds a failed run's leftover table.
@@ -94,7 +101,10 @@ public class MapsImportJobFactory {
                                 env("SOURCE_URL", sourceUrl),
                                 env("SOURCE_SHA256", sourceChecksum))
                         .withVolumeMounts(WORK_MOUNT, CONFIG_MOUNT)
-                        .withResources(resources("500m", "1Gi", "4", "6Gi", "8Gi"))
+                        // Peaked at 555Mi on the Swiss extract; the limit leaves room for the 800
+                        // MB
+                        // default node cache.
+                        .withResources(resources("500m", "512Mi", "4", "2Gi", "8Gi"))
                         .build();
         return job(
                 MapsImportKind.OSM, jobName, runId, container, workVolume("8Gi"), configVolume());
@@ -125,7 +135,8 @@ public class MapsImportJobFactory {
                                 env("ADM0_URL", adm0Url),
                                 env("ADM1_URL", adm1Url))
                         .withVolumeMounts(WORK_MOUNT)
-                        .withResources(resources("250m", "512Mi", "2", "2Gi", "2Gi"))
+                        // Peaked at 1.2Gi with -makevalid on the global layers.
+                        .withResources(resources("250m", "1Gi", "2", "2Gi", "2Gi"))
                         .build();
         return job(MapsImportKind.CGAZ, jobName, runId, container, workVolume("2Gi"));
     }
@@ -162,6 +173,7 @@ public class MapsImportJobFactory {
                 .endMetadata()
                 .withNewSpec()
                 .withRestartPolicy("Never")
+                .withPriorityClassName(PRIORITY_CLASS)
                 .withServiceAccountName("std-dive-logger-osm-importer")
                 .withAutomountServiceAccountToken(false)
                 .withContainers(container)

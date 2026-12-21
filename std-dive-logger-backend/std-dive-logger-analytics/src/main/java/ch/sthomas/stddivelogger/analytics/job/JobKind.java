@@ -21,7 +21,7 @@ public enum JobKind {
     SITES("Dive site statistics", "Refresh shared site aggregates", "0 4/15 * * * *", 30),
     MAPS_IMPORT(
             "Boundary import",
-            "Launch the OSM and geoBoundaries CGAZ boundary imports in Kubernetes",
+            "Launch the OSM, then the geoBoundaries CGAZ boundary import in Kubernetes",
             "0 0 2 * * SUN",
             0),
     REPROCESS_IMPORTS(

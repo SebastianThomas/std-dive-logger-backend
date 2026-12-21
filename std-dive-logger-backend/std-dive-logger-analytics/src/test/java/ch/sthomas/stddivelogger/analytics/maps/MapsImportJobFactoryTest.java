@@ -4,6 +4,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import ch.sthomas.stddivelogger.data.service.MapsImportKind;
 
+import io.fabric8.kubernetes.api.model.Quantity;
+
 import org.junit.jupiter.api.Test;
 
 class MapsImportJobFactoryTest {
@@ -27,13 +29,17 @@ class MapsImportJobFactoryTest {
         assertThat(spec.getTtlSecondsAfterFinished()).isEqualTo(72 * 3600);
         assertThat(pod.getServiceAccountName()).isEqualTo("std-dive-logger-osm-importer");
         assertThat(pod.getAutomountServiceAccountToken()).isFalse();
+        assertThat(pod.getPriorityClassName()).isEqualTo(MapsImportJobFactory.PRIORITY_CLASS);
         assertThat(pod.getInitContainers()).isEmpty();
         assertThat(pod.getContainers()).extracting("name").containsExactly("import-boundaries");
         final var container = pod.getContainers().getFirst();
         assertThat(container.getImage()).isEqualTo(MapsImportJobFactory.OSM2PGSQL_IMAGE);
         assertThat(container.getArgs().getFirst()).contains("curl -fL", "exec osm2pgsql");
         assertThat(container.getResources().getLimits())
-                .containsKeys("cpu", "memory", "ephemeral-storage");
+                .containsKeys("cpu", "memory", "ephemeral-storage")
+                .containsEntry("memory", new Quantity("2Gi"));
+        assertThat(container.getResources().getRequests())
+                .containsEntry("memory", new Quantity("512Mi"));
         assertThat(container.getEnv().getFirst().getValueFrom().getSecretKeyRef().getName())
                 .isEqualTo("maps-db");
         assertThat(container.getEnv().getFirst().getValueFrom().getSecretKeyRef().getKey())
@@ -57,10 +63,15 @@ class MapsImportJobFactoryTest {
         assertThat(job.getMetadata().getLabels())
                 .containsAllEntriesOf(MapsImportJobFactory.LABELS)
                 .containsEntry(MapsImportJobFactory.KIND_LABEL, MapsImportKind.CGAZ.name());
+        assertThat(pod.getPriorityClassName()).isEqualTo(MapsImportJobFactory.PRIORITY_CLASS);
         assertThat(pod.getInitContainers()).isEmpty();
         assertThat(pod.getContainers()).extracting("name").containsExactly("import-boundaries");
         final var container = pod.getContainers().getFirst();
         assertThat(container.getImage()).isEqualTo(MapsImportJobFactory.GDAL_IMAGE);
+        assertThat(container.getResources().getRequests())
+                .containsEntry("memory", new Quantity("1Gi"));
+        assertThat(container.getResources().getLimits())
+                .containsEntry("memory", new Quantity("2Gi"));
         assertThat(container.getArgs().getFirst())
                 .contains(
                         "wget -q -O /work/adm0.gpkg",

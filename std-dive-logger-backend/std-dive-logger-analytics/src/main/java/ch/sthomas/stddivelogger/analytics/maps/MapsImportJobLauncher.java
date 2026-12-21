@@ -18,7 +18,10 @@ import org.springframework.stereotype.Service;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
+import java.util.EnumSet;
+import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 import java.util.UUID;
 
 @Service
@@ -34,6 +37,13 @@ public class MapsImportJobLauncher {
     private final MapsImportStateCalculator stateCalculator;
     private final MapsImportRunStore runs;
 
+    /**
+     * Sources waiting for their turn: one import Job at a time, since two at once starved the node
+     * of memory (2026-12-20). In memory only; a restart drops the queue until the next weekly run
+     * or a configuration change.
+     */
+    private final Set<MapsImportKind> pending = EnumSet.noneOf(MapsImportKind.class);
+
     public MapsImportJobLauncher(
             final KubernetesClient kubernetes,
             final MapsImportProperties properties,
@@ -47,30 +57,45 @@ public class MapsImportJobLauncher {
         this.runs = runs;
     }
 
-    /** Launches an import for every boundary source that has no active Job. */
+    /** Queues an import for every boundary source that has no active Job and starts the first. */
     public synchronized void launchConfiguredImport() {
         for (final MapsImportKind kind : MapsImportKind.values()) {
-            if (hasActiveImport(kind)) continue;
-            launchConfiguredImport(kind, stateCalculator.calculate(kind));
+            if (!hasActiveImport(kind)) pending.add(kind);
         }
+        launchNextPending();
     }
 
+    /**
+     * Queues an import for every source whose configuration changed and starts the first.
+     *
+     * @return whether any import was queued
+     */
     public synchronized boolean launchIfStateChanged() {
-        boolean launched = false;
+        boolean queued = false;
         for (final MapsImportKind kind : MapsImportKind.values()) {
             final String state = stateCalculator.calculate(kind);
             if (state.equals(runs.latestRunState(kind)) || hasActiveImport(kind)) continue;
-            launchConfiguredImport(kind, state);
-            launched = true;
+            queued |= pending.add(kind);
         }
-        return launched;
+        launchNextPending();
+        return queued;
+    }
+
+    /** Starts the next queued import once no import Job is active. */
+    synchronized void launchNextPending() {
+        if (pending.isEmpty() || importJobs().stream().anyMatch(MapsImportJobLauncher::isActive)) {
+            return;
+        }
+        final MapsImportKind kind = pending.iterator().next();
+        pending.remove(kind);
+        launchConfiguredImport(kind, stateCalculator.calculate(kind));
     }
 
     @EventListener(ApplicationReadyEvent.class)
     public void launchChangedImportOnStartup() {
         try {
             if (launchIfStateChanged()) {
-                LOG.info("Maps import configuration state changed; launched a replacement import");
+                LOG.info("Maps import configuration state changed; queued a replacement import");
             }
         } catch (RuntimeException exception) {
             // Import orchestration must never make the analytics service or the last-known-good
@@ -120,13 +145,7 @@ public class MapsImportJobLauncher {
                                     properties.getDatabaseSecretName());
                 };
         try {
-            kubernetes
-                    .batch()
-                    .v1()
-                    .jobs()
-                    .inNamespace(properties.getNamespace())
-                    .resource(job)
-                    .create();
+            submit(job);
             runs.markSubmitted(runId);
             return runId;
         } catch (RuntimeException exception) {
@@ -137,15 +156,30 @@ public class MapsImportJobLauncher {
 
     @Scheduled(fixedDelay = 30000)
     public void reconcile() {
-        kubernetes
+        importJobs().forEach(this::reconcile);
+        launchNextPending();
+    }
+
+    /** Every boundary import Job in the namespace, of any source. */
+    List<Job> importJobs() {
+        return kubernetes
                 .batch()
                 .v1()
                 .jobs()
                 .inNamespace(properties.getNamespace())
                 .withLabels(MapsImportJobFactory.LABELS)
                 .list()
-                .getItems()
-                .forEach(this::reconcile);
+                .getItems();
+    }
+
+    void submit(final Job job) {
+        kubernetes
+                .batch()
+                .v1()
+                .jobs()
+                .inNamespace(properties.getNamespace())
+                .resource(job)
+                .create();
     }
 
     /** CGAZ downloads both levels in one Job, so both URLs together are the run's source. */
@@ -157,16 +191,13 @@ public class MapsImportJobLauncher {
     }
 
     private boolean hasActiveImport(final MapsImportKind kind) {
-        return kubernetes
-                .batch()
-                .v1()
-                .jobs()
-                .inNamespace(properties.getNamespace())
-                .withLabels(MapsImportJobFactory.LABELS)
-                .withLabel(MapsImportJobFactory.KIND_LABEL, kind.name())
-                .list()
-                .getItems()
-                .stream()
+        return importJobs().stream()
+                .filter(job ->
+                        kind.name()
+                                .equals(
+                                        job.getMetadata()
+                                                .getLabels()
+                                                .get(MapsImportJobFactory.KIND_LABEL)))
                 .anyMatch(MapsImportJobLauncher::isActive);
     }
 
