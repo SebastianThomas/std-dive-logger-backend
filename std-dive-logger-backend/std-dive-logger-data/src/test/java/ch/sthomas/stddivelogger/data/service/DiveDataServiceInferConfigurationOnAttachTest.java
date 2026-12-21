@@ -28,6 +28,7 @@ import org.mockito.junit.jupiter.MockitoExtension;
 
 import java.time.Instant;
 import java.util.List;
+import java.util.Objects;
 import java.util.Optional;
 
 /**
@@ -202,5 +203,45 @@ class DiveDataServiceInferConfigurationOnAttachTest {
                 USER, configuration, profileOnComputer(42L));
 
         assertNull(configuration.toRecord().ccrUnit());
+    }
+
+    @Test
+    void fillsBothSlotsFromTwoComputersPairedWithDifferentUnits() {
+        // A second profile on a handset paired with another unit - a genuine dual-rebreather dive.
+        final var revo =
+                new CcrUnitEntity(
+                        userEntity(),
+                        new CcrUnit(5L, 1L, "rEvo", "", false, CcrMountPosition.BACKMOUNT));
+        final var liberty =
+                new CcrUnitEntity(
+                        userEntity(),
+                        new CcrUnit(6L, 1L, "Liberty", "", false, CcrMountPosition.SIDEMOUNT));
+        when(diveComputerRepository.findById(41L)).thenReturn(Optional.of(unlinkedComputer()));
+        when(diveComputerRepository.findById(42L)).thenReturn(Optional.of(computerLinkedTo(revo)));
+        when(diveComputerRepository.findById(43L))
+                .thenReturn(Optional.of(computerLinkedTo(liberty)));
+        final var configuration = emptyConfigurationEntity();
+
+        diveDataService.inferCcrUnitsFromComputers(1L, configuration, List.of(41L, 42L, 43L));
+
+        assertEquals(5L, Objects.requireNonNull(configuration.toRecord().ccrUnit()).id());
+        assertEquals(6L, Objects.requireNonNull(configuration.toRecord().secondaryCcrUnit()).id());
+    }
+
+    @Test
+    void doesNotAddTheSameUnitTwice() {
+        // Two handsets on one rebreather (e.g. a Petrel next to the unit's own controller).
+        final var revo =
+                new CcrUnitEntity(
+                        userEntity(),
+                        new CcrUnit(5L, 1L, "rEvo", "", false, CcrMountPosition.BACKMOUNT));
+        when(diveComputerRepository.findById(42L)).thenReturn(Optional.of(computerLinkedTo(revo)));
+        when(diveComputerRepository.findById(43L)).thenReturn(Optional.of(computerLinkedTo(revo)));
+        final var configuration = emptyConfigurationEntity();
+
+        diveDataService.inferCcrUnitsFromComputers(1L, configuration, List.of(42L, 43L));
+
+        assertEquals(5L, Objects.requireNonNull(configuration.toRecord().ccrUnit()).id());
+        assertNull(configuration.toRecord().secondaryCcrUnit());
     }
 }

@@ -712,13 +712,52 @@ public class StatsDataService {
     private String metricCtePreamble(final String filteredDivesCte) {
         return filteredDivesCte
                 + """
-                , end_cns AS (
-                    SELECT DISTINCT ON (dp.fk_dive_id) dp.fk_dive_id AS dive_id, dm.cns
-                    FROM t_dive_measurements dm
-                    JOIN t_dive_profiles dp ON dm.fk_dive_profile_id = dp.pk_dive_profile_id
-                    WHERE dm.cns IS NOT NULL
-                      AND dp.fk_dive_id IN (SELECT dive_id FROM filtered_dives)
-                    ORDER BY dp.fk_dive_id, dp.dive_profile_end DESC, dm.elapsed DESC
+                , profile_cns AS (
+                    SELECT dp.fk_dive_id AS dive_id,
+                           COALESCE((dp.deco_settings ->> 'startCns')::float8,
+                                    CASE WHEN COUNT(dm.cns) > 1 THEN MIN(dm.cns) END) AS start_cns,
+                           COALESCE((ARRAY_AGG(dm.cns ORDER BY dm.elapsed DESC)
+                                        FILTER (WHERE dm.cns IS NOT NULL))[1],
+                                    (dp.deco_settings ->> 'endCns')::float8) AS end_cns,
+                           EXTRACT(EPOCH FROM MAX(dm.elapsed) - MIN(dm.elapsed))::float8 / 60
+                               - COALESCE((SELECT SUM(EXTRACT(EPOCH FROM g.end_offset - g.start_offset))
+                                           FROM t_dive_profile_gap g
+                                           WHERE g.fk_dive_profile_id = dp.pk_dive_profile_id), 0)::float8
+                                 / 60 AS minutes,
+                           -- CNS % per minute from the NOAA single-exposure limits. NULL until the
+                           -- analytics job has estimated the dive's PO2.
+                           AVG(CASE WHEN mg.calculated_po2 IS NULL THEN NULL
+                                    WHEN mg.calculated_po2 <= 0.5 THEN 0
+                                    WHEN mg.calculated_po2 <= 0.601 THEN 100.0 / 720
+                                    WHEN mg.calculated_po2 <= 0.701 THEN 100.0 / 570
+                                    WHEN mg.calculated_po2 <= 0.801 THEN 100.0 / 450
+                                    WHEN mg.calculated_po2 <= 0.901 THEN 100.0 / 360
+                                    WHEN mg.calculated_po2 <= 1.001 THEN 100.0 / 300
+                                    WHEN mg.calculated_po2 <= 1.101 THEN 100.0 / 240
+                                    WHEN mg.calculated_po2 <= 1.201 THEN 100.0 / 210
+                                    WHEN mg.calculated_po2 <= 1.301 THEN 100.0 / 180
+                                    WHEN mg.calculated_po2 <= 1.401 THEN 100.0 / 150
+                                    WHEN mg.calculated_po2 <= 1.501 THEN 100.0 / 120
+                                    ELSE 100.0 / 45 END)::float8 AS cns_per_minute
+                    FROM t_dive_profiles dp
+                    JOIN t_dive_measurements dm ON dm.fk_dive_profile_id = dp.pk_dive_profile_id
+                    LEFT JOIN t_dive_measurement_gas mg
+                              ON mg.fk_dive_measurement_id = dm.pk_dive_measurement_id
+                    WHERE dp.fk_dive_id IN (SELECT dive_id FROM filtered_dives)
+                    GROUP BY dp.pk_dive_profile_id
+                ),
+                -- The highest end CNS of the dive's computers, out of the realistic ones: at least
+                -- half and at most twice what the PO2 gives (plus rounding and the starting CNS),
+                -- and never more than 1.6 bar all dive would. Unknown PO2 or start: only the checks
+                -- that still apply.
+                end_cns AS (
+                    SELECT dive_id, MAX(end_cns) AS cns
+                    FROM profile_cns
+                    WHERE end_cns >= COALESCE(cns_per_minute * minutes / 2 - 2, 0)
+                      AND end_cns <= COALESCE(start_cns, 0) + minutes * 100 / 45 + 5
+                      AND (start_cns IS NULL OR cns_per_minute IS NULL
+                           OR end_cns <= start_cns + cns_per_minute * minutes * 2 + 5)
+                    GROUP BY dive_id
                 ),
                 avg_temp AS (
                     SELECT dp.fk_dive_id AS dive_id, AVG(dm.temperature_celsius) AS avg_temp_celsius

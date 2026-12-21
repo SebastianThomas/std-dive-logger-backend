@@ -249,7 +249,7 @@ public final class ShearwaterPnfParser {
                 data[offset + 9] & 0xFF,
                 (data[offset + 7] & 0xFF) / 100.0,
                 closedCircuit ? (data[offset + 19] & 0xFF) / 100.0 : null,
-                (data[offset + 23] & 0xFF) / 100.0,
+                (double) (data[offset + 23] & 0xFF),
                 closedCircuit);
     }
 

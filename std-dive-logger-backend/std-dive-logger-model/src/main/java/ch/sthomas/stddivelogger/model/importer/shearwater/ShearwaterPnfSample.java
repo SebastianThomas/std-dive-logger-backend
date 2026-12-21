@@ -14,6 +14,8 @@ import java.time.Duration;
  * {@code stopOrNdlTime} is the remaining no-decompression time; when it is > 0 the same source byte
  * is the remaining stop time instead (that dual meaning is the device's own, not a simplification
  * here).
+ *
+ * <p>{@code cns} is in percent, like every other importer's.
  */
 public record ShearwaterPnfSample(
         Duration time,

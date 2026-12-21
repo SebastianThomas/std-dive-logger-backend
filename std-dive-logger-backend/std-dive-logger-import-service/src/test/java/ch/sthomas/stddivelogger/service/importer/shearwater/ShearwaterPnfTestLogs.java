@@ -121,7 +121,7 @@ public final class ShearwaterPnfTestLogs {
         record[12] = (byte) (sample.closedCircuit() ? 0x02 : 0x12);
         record[14] = (byte) sample.temperatureCelsius();
         record[19] = (byte) Math.round(sample.setpoint() * 100);
-        record[23] = (byte) Math.round(sample.cns() * 100);
+        record[23] = (byte) Math.round(sample.cns());
         return record;
     }
 

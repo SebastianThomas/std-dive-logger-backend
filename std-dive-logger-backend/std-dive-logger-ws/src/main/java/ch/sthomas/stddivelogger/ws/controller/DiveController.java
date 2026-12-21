@@ -21,6 +21,7 @@ import ch.sthomas.stddivelogger.model.user.User;
 import ch.sthomas.stddivelogger.service.DiveService;
 import ch.sthomas.stddivelogger.service.UserService;
 import ch.sthomas.stddivelogger.service.importer.ImportService;
+import ch.sthomas.stddivelogger.service.importer.reprocess.ImportReprocessService;
 
 import com.google.common.primitives.Longs;
 
@@ -61,14 +62,17 @@ public class DiveController {
     private final DiveService diveService;
     private final UserService userService;
     private final ImportService importService;
+    private final ImportReprocessService importReprocessService;
 
     public DiveController(
             final DiveService diveService,
             final UserService userService,
-            final ImportService importService) {
+            final ImportService importService,
+            final ImportReprocessService importReprocessService) {
         this.diveService = diveService;
         this.userService = userService;
         this.importService = importService;
+        this.importReprocessService = importReprocessService;
     }
 
     @Operation(summary = "Get Dives for User")
@@ -834,6 +838,23 @@ public class DiveController {
         }
         return diveService.trimProfile(
                 user, diveId, profileId, body.trimStart(), body.trimEnd(), body.cuts());
+    }
+
+    @Operation(
+            summary =
+                    "Undoes a profile's saved trim (ends and cuts) by re-reading its whole recording"
+                            + " from the stored import files; the diver's alignment is kept. 400 when"
+                            + " the profile has no saved trim, or not every sample came from stored"
+                            + " files (reimport the original file instead).")
+    @PostMapping(path = "/{id}/profiles/{profileId}/trim/reset")
+    public Dive resetProfileTrim(
+            @AuthenticationPrincipal final @Nullable User user,
+            @PathVariable("id") @Positive final long diveId,
+            @PathVariable("profileId") @Positive final long profileId) {
+        if (user == null) {
+            throw new UnauthorizedException("Log in to reset a trim.");
+        }
+        return importReprocessService.resetTrim(user, diveId, profileId);
     }
 
     @Operation(

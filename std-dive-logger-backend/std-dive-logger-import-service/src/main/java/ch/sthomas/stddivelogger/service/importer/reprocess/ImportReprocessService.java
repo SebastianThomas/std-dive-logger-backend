@@ -10,6 +10,7 @@ import ch.sthomas.stddivelogger.data.service.ImportFileDataService;
 import ch.sthomas.stddivelogger.data.service.ReprocessConflictDataService;
 import ch.sthomas.stddivelogger.data.service.UserDataService;
 import ch.sthomas.stddivelogger.model.controller.dive.upload.DiveProfileUpload;
+import ch.sthomas.stddivelogger.model.dive.Dive;
 import ch.sthomas.stddivelogger.model.dive.DiveSite;
 import ch.sthomas.stddivelogger.model.dive.profile.DecoSettings;
 import ch.sthomas.stddivelogger.model.dive.profile.ProfileMeasurementMerge;
@@ -174,7 +175,7 @@ public class ImportReprocessService {
         }
         final var user = userDataService.findUserById(ctx.userId());
         final var derived = links.stream().map(link -> derive(user, link, ctx.site())).toList();
-        final var proposal = propose(ctx, derived);
+        final var proposal = propose(ctx, derived, true);
         final Map<Long, Instant> rawStarts =
                 derived.stream()
                         .collect(Collectors.toMap(d -> d.link().getId(), Derived::activeStart));
@@ -270,12 +271,64 @@ public class ImportReprocessService {
     }
 
     /**
+     * Undoes a saved trim: the profile's whole recording, re-read from its stored files, replaces
+     * the trimmed one (alignment kept) and the recorded trim is cleared. Refused when not every
+     * sample came from stored files - reimporting the original file is the way back then.
+     */
+    public Dive resetTrim(final User user, final long diveId, final long profileId) {
+        final var dive = transactions.run(() -> resetTrimInTransaction(user, diveId, profileId));
+        diveService.createSaveDivePreview(dive);
+        return dive;
+    }
+
+    private Dive resetTrimInTransaction(final User user, final long diveId, final long profileId) {
+        if (!diveService.hasWriteAccess(user, diveId)) {
+            throw ForbiddenException.forDiveId(user, diveId);
+        }
+        final var ctx =
+                diveDataService
+                        .findReprocessContext(profileId)
+                        .filter(c -> c.diveId() == diveId)
+                        .orElseThrow(() ->
+                                new NoSuchElementException(
+                                        "Profile " + profileId + " not found on dive " + diveId));
+        if (ctx.trimStartOffset() == null
+                && ctx.trimEndOffset() == null
+                && ctx.trimCuts().isEmpty()) {
+            throw new IllegalArgumentException("This profile has no saved trim to undo.");
+        }
+        final var links = importFileDataService.findProfileLinks(profileId);
+        if (!ctx.importFilesComplete() || links.isEmpty()) {
+            throw new IllegalArgumentException(
+                    "The original file of this profile isn't stored, so its trim can't be undone"
+                            + " here - reimport the original file instead (Refine with a file).");
+        }
+        // Parsed as the dive's owner, whose files they are - the caller may be a group writer.
+        final var owner = userDataService.findUserById(ctx.userId());
+        final var derived = links.stream().map(link -> derive(owner, link, ctx.site())).toList();
+        final var proposal = propose(ctx, derived, false);
+        final var result =
+                diveDataService.restoreUntrimmedProfile(
+                        diveId, profileId, proposal.upload(), proposal.clockShift());
+        stamp(
+                links,
+                derived.stream()
+                        .collect(Collectors.toMap(d -> d.link().getId(), Derived::activeStart)),
+                ctx.site().id());
+        conflictData.supersedeOpenForProfile(diveId, profileId);
+        return result;
+    }
+
+    /**
      * The profile as its files read today: merged like a refine merges them, with the recorded
-     * trims and cuts applied, on the profile's own clock (the diver's alignment kept) moved by
-     * whatever the importer now reads differently.
+     * trims and cuts applied (or, without {@code keepTrims}, the whole recording lined up the same
+     * way), on the profile's own clock (the diver's alignment kept) moved by whatever the importer
+     * now reads differently.
      */
     private static Proposal propose(
-            final DiveDataService.ReprocessContext ctx, final List<Derived> derived) {
+            final DiveDataService.ReprocessContext ctx,
+            final List<Derived> derived,
+            final boolean keepTrims) {
         final var base = derived.getFirst();
         final var clockShift =
                 Duration.between(base.link().getRawActiveStart(), base.activeStart());
@@ -297,23 +350,21 @@ public class ImportReprocessService {
                 ReimportSimilarityCheck.activeStart(ctx.measurements(), ctx.start());
         // Trimmed on the file's clock first: a start trim can move where the samples first go
         // deeper than 0.5 m, and that's what lines the result up with the profile as it is.
-        var upload =
-                applyTrims(
-                        new DiveProfileUpload(
-                                ctx.computerId(),
-                                merged.start(),
-                                merged.end(),
-                                merged.measurements(),
-                                merged.decoSettings()),
-                        ctx.trimStartOffset(),
-                        ctx.trimEndOffset(),
-                        ctx.trimCuts());
-        upload =
-                upload.shifted(
-                        Duration.between(
-                                ReimportSimilarityCheck.activeStart(
-                                        upload.measurements(), upload.start()),
-                                currentActive.plus(clockShift)));
+        final var whole =
+                new DiveProfileUpload(
+                        ctx.computerId(),
+                        merged.start(),
+                        merged.end(),
+                        merged.measurements(),
+                        merged.decoSettings());
+        final var trimmed =
+                applyTrims(whole, ctx.trimStartOffset(), ctx.trimEndOffset(), ctx.trimCuts());
+        final var toProfileClock =
+                Duration.between(
+                        ReimportSimilarityCheck.activeStart(
+                                trimmed.measurements(), trimmed.start()),
+                        currentActive.plus(clockShift));
+        var upload = (keepTrims ? trimmed : whole).shifted(toProfileClock);
         if (!ctx.importFilesComplete()) {
             // Samples from files that aren't kept are in it too: only add, and only within what
             // it covers - trims made before any file was kept were never recorded.

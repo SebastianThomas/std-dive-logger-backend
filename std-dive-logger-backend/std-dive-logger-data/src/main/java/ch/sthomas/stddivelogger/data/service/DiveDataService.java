@@ -417,40 +417,76 @@ public class DiveDataService {
             final User user,
             final @Nullable DiveConfigurationEntity configuration,
             final DiveProfileUpload profile) {
-        if (configuration == null || configuration.toRecord().ccrUnit() != null) {
+        inferCcrUnitsFromComputers(user.id(), configuration, List.of(profile.diveComputerId()));
+    }
+
+    /**
+     * Fills a dive's empty CCR unit slots - primary first, then secondary - from the units these
+     * computers are paired with: a recording on a paired handset means that unit was dived. A set
+     * slot is never replaced, and only the dive owner's own units count.
+     */
+    void inferCcrUnitsFromComputers(
+            final long ownerId,
+            final @Nullable DiveConfigurationEntity configuration,
+            final Collection<Long> computerIds) {
+        if (configuration == null) {
             return;
         }
-        final var linkedCcrUnit =
-                diveComputerRepository
-                        .findById(profile.diveComputerId())
-                        .map(DiveComputerEntity::getCcrUnit)
-                        .orElse(null);
-        if (linkedCcrUnit == null || linkedCcrUnit.getUser().getId() != user.id()) {
+        @Nullable CcrUnitEntity primary = configuration.getCcrUnitEntity();
+        @Nullable CcrUnitEntity secondary = configuration.getSecondaryCcrUnitEntity();
+        if (primary != null && secondary != null) {
+            return;
+        }
+        boolean changed = false;
+        for (final long computerId : new LinkedHashSet<>(computerIds)) {
+            final var unit =
+                    diveComputerRepository
+                            .findById(computerId)
+                            .map(DiveComputerEntity::getCcrUnit)
+                            .orElse(null);
+            if (unit == null
+                    || unit.getUser().getId() != ownerId
+                    || isSameUnit(unit, primary)
+                    || isSameUnit(unit, secondary)) {
+                continue;
+            }
+            if (primary == null) {
+                primary = unit;
+            } else if (secondary == null) {
+                secondary = unit;
+            } else {
+                break;
+            }
+            changed = true;
+            logger.info(
+                    "Inferred CCR unit {} for user {} from dive computer {}",
+                    unit.getId(),
+                    ownerId,
+                    computerId);
+        }
+        if (!changed) {
             return;
         }
         final var current = configuration.toRecord();
-        final var inferred =
+        configuration.update(
+                configuration.getSuitEntity(),
+                primary,
+                secondary,
                 new DiveConfiguration(
                         current.suit(),
                         current.base(),
                         current.weight(),
                         current.weightFeeling(),
                         current.cylinders(),
-                        linkedCcrUnit.toRecord(),
-                        current.secondaryCcrUnit(),
-                        current.adHocSuitType());
-        configuration.update(
-                configuration.getSuitEntity(),
-                linkedCcrUnit,
-                configuration.getSecondaryCcrUnitEntity(),
-                inferred,
+                        primary == null ? null : primary.toRecord(),
+                        secondary == null ? null : secondary.toRecord(),
+                        current.adHocSuitType()),
                 this::toEntity);
-        logger.info(
-                "Inferred CCR unit {} for user {} from dive computer {} while attaching a"
-                        + " companion profile",
-                linkedCcrUnit.getId(),
-                user.id(),
-                profile.diveComputerId());
+    }
+
+    private static boolean isSameUnit(
+            final CcrUnitEntity unit, final @Nullable CcrUnitEntity other) {
+        return other != null && Objects.equals(unit.getId(), other.getId());
     }
 
     @Transactional
@@ -563,6 +599,8 @@ public class DiveDataService {
         // "reset alignment" should undo drift relative to the file just reimported, not a stale
         // pre-reimport one.
         history.updateOriginal(newStart, newEnd);
+        // The whole recording again: a later re-process must not re-apply an old trim to it.
+        history.clearTrim();
         diveProfileHistoryRepository.save(history);
 
         dive.updateDiveSummary(dive.getProfiles().size() == 1 ? eventShift : Duration.ZERO);
@@ -686,6 +724,47 @@ public class DiveDataService {
                         ReimportSimilarityCheck.activeStart(
                                 profile.toMeasurementRecords(), profile.getStart()),
                         ReimportSimilarityCheck.activeStart(upload.measurements(), upload.start()));
+        replaceWithReprocessed(profile, upload, clockShift);
+        dive.updateDiveSummary(dive.getProfiles().size() == 1 ? eventShift : Duration.ZERO);
+        return saveAfterReprocess(dive, diveId);
+    }
+
+    /**
+     * Undoes a profile's saved trim: {@code upload} is its whole recording re-read from the stored
+     * files, on the profile's clock. The recorded trim is cleared, and the "reset alignment" target
+     * moves back out with the restored edges (the mirror of {@link #trimProfile}).
+     */
+    @Transactional
+    public Dive restoreUntrimmedProfile(
+            final long diveId,
+            final long profileId,
+            final DiveProfileUpload upload,
+            final Duration clockShift) {
+        final var dive = findDiveEntityById(diveId);
+        final var profile = findProfileOnDive(dive, profileId);
+        final var oldStart = profile.getStart().plus(clockShift);
+        final var oldEnd = profile.getEnd().plus(clockShift);
+        diveProfileHistoryRepository
+                .findById(profileId)
+                .ifPresent(history -> {
+                    history.updateOriginal(
+                            history.getOriginalStart()
+                                    .plus(Duration.between(oldStart, upload.start())),
+                            history.getOriginalEnd().plus(Duration.between(oldEnd, upload.end())));
+                    history.clearTrim();
+                    diveProfileHistoryRepository.save(history);
+                });
+        replaceWithReprocessed(profile, upload, clockShift);
+        // The samples kept their times (bar a clock fix); only the edges moved out.
+        dive.updateDiveSummary(dive.getProfiles().size() == 1 ? clockShift : Duration.ZERO);
+        return saveAfterReprocess(dive, diveId);
+    }
+
+    private void replaceWithReprocessed(
+            final DiveProfileEntity profile,
+            final DiveProfileUpload upload,
+            final Duration clockShift) {
+        final var profileId = profile.getId();
         profile.replaceDecoSettings(upload.decoSettings());
         // Out of the cascading collection before the delete, see reimportProfileMeasurements.
         profile.clearMeasurements();
@@ -706,7 +785,9 @@ public class DiveDataService {
                         diveProfileHistoryRepository.save(history);
                     });
         }
-        dive.updateDiveSummary(dive.getProfiles().size() == 1 ? eventShift : Duration.ZERO);
+    }
+
+    private Dive saveAfterReprocess(final DiveEntity dive, final long diveId) {
         final var userId = dive.getUserEntity().getId();
         diveRepository.save(dive);
         entityManager.flush();
@@ -1187,9 +1268,31 @@ public class DiveDataService {
 
     @Transactional
     public Dive addProfilesToDive(final long baseDiveId, final long toAddDiveId) {
+        final var computerIds =
+                diveRepository.findById(toAddDiveId).stream()
+                        .flatMap(dive -> dive.getProfiles().stream())
+                        .map(profile -> profile.getComputer().getId())
+                        .toList();
         diveProfileRepository.setDiveWhereDiveIs(baseDiveId, toAddDiveId);
         analyticsDataService.invalidateAnalyticsForDive(baseDiveId);
-        return toRecord(diveRepository.findById(baseDiveId).orElseThrow());
+        return inferCcrUnitsAndRefreshTags(baseDiveId, computerIds);
+    }
+
+    /**
+     * After profiles moved onto a dive by a bulk update (merge/move): its CCR units from their
+     * computers, then its auto-tags - both as for an imported second profile.
+     */
+    private Dive inferCcrUnitsAndRefreshTags(final long diveId, final List<Long> computerIds) {
+        // The bulk UPDATE bypassed the persistence context - re-read the dive's profiles.
+        entityManager.flush();
+        entityManager.clear();
+        final var dive = diveRepository.findById(diveId).orElseThrow();
+        final long ownerId = dive.getUserId();
+        inferCcrUnitsFromComputers(ownerId, dive.getConfiguration(), computerIds);
+        diveRepository.save(dive);
+        entityManager.flush();
+        entityManager.clear();
+        return refreshAutoTags(diveId, ownerId);
     }
 
     /**
@@ -1537,8 +1640,23 @@ public class DiveDataService {
 
     @Transactional
     public Dive moveProfiles(final Long targetDiveId, final List<Long> profileIds) {
+        final var moved = diveProfileRepository.findAllById(profileIds);
+        final var computerIds = moved.stream().map(p -> p.getComputer().getId()).toList();
+        final var sourceDiveIds =
+                moved.stream()
+                        .map(DiveProfileEntity::getDiveId)
+                        .filter(id -> id != targetDiveId)
+                        .distinct()
+                        .toList();
         diveRepository.setDiveIdWhereProfileIdIn(targetDiveId, profileIds);
-        return diveRepository.findById(targetDiveId).map(this::toRecord).orElseThrow();
+        final var target = inferCcrUnitsAndRefreshTags(targetDiveId, computerIds);
+        // A dive that gave up its closed-circuit profile may no longer be a CCR dive.
+        for (final long sourceDiveId : sourceDiveIds) {
+            diveRepository
+                    .findById(sourceDiveId)
+                    .ifPresent(source -> refreshAutoTags(sourceDiveId, source.getUserId()));
+        }
+        return target;
     }
 
     @Transactional(readOnly = true)

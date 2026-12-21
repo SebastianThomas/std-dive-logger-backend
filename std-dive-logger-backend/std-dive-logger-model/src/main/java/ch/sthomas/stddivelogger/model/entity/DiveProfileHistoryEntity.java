@@ -140,6 +140,17 @@ public class DiveProfileHistoryEntity {
         }
     }
 
+    public boolean hasRecordedTrim() {
+        return trimStartOffsetMs != null || trimEndOffsetMs != null || !getTrimCuts().isEmpty();
+    }
+
+    /** The profile holds its whole recording again (trim reset, or a reimport of the file). */
+    public void clearTrim() {
+        trimStartOffsetMs = null;
+        trimEndOffsetMs = null;
+        trimCuts = null;
+    }
+
     public @Nullable Duration getTrimStartOffset() {
         return trimStartOffsetMs == null ? null : Duration.ofMillis(trimStartOffsetMs);
     }

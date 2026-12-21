@@ -34,11 +34,14 @@ import ch.sthomas.stddivelogger.model.geometry.Location;
 import ch.sthomas.stddivelogger.model.user.User;
 import ch.sthomas.stddivelogger.ws.auth.TestJwtKeys;
 
+import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
+import org.springframework.jdbc.core.namedparam.MapSqlParameterSource;
+import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.transaction.annotation.Transactional;
@@ -47,6 +50,7 @@ import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 import org.testcontainers.utility.DockerImageName;
 
+import java.sql.Types;
 import java.time.Instant;
 import java.util.List;
 
@@ -90,6 +94,7 @@ class StatsDataServiceTimeSeriesIntegrationTest {
     }
 
     @Autowired private StatsDataService statsDataService;
+    @Autowired private NamedParameterJdbcTemplate jdbc;
     @Autowired private UserRepository userRepository;
     @Autowired private TagDefinitionRepository tagDefinitionRepository;
     @Autowired private SuitRepository suitRepository;
@@ -291,5 +296,116 @@ class StatsDataServiceTimeSeriesIntegrationTest {
         assertThat(series.breakdown())
                 .extracting(p -> p.category(), p -> p.avgOcRmvLiters())
                 .containsExactlyInAnyOrder(tuple("Fresh", 20.0), tuple("Salt", 14.0));
+    }
+
+    /**
+     * A recording on its own computer: 65 one-minute samples at {@code po2}, with only the last
+     * sample's / the dive report's CNS set. A null {@code po2} means analytics hasn't run yet.
+     */
+    private void addRecording(
+            final DiveEntity dive,
+            final int startOffsetMinutes,
+            final @Nullable Double po2,
+            final @Nullable Double lastSampleCns,
+            final @Nullable String decoSettings) {
+        diveRepository.saveAndFlush(dive);
+        final var recorder =
+                diveComputerRepository.saveAndFlush(
+                        new DiveComputerEntity(
+                                null,
+                                "CNS-" + dive.getId() + "-" + startOffsetMinutes,
+                                computer.getManufacturer(),
+                                userEntity));
+        final var params =
+                new MapSqlParameterSource("dive", dive.getId())
+                        .addValue("computer", recorder.getId())
+                        .addValue("offset", startOffsetMinutes)
+                        .addValue("po2", po2, Types.DOUBLE)
+                        .addValue("cns", lastSampleCns, Types.DOUBLE)
+                        .addValue("deco", decoSettings, Types.VARCHAR);
+        final var profileId =
+                jdbc.queryForObject(
+                        """
+                        INSERT INTO t_dive_profiles (fk_dive_id, fk_dive_computer,
+                            dive_profile_start, dive_profile_end, deco_settings)
+                        SELECT :dive, :computer, s, s + interval '65 min', CAST(:deco AS jsonb)
+                        FROM (SELECT dive_start + make_interval(mins => :offset) AS s
+                              FROM t_dive_summary WHERE fk_dive_id = :dive) x
+                        RETURNING pk_dive_profile_id
+                        """,
+                        params,
+                        Long.class);
+        params.addValue("profile", profileId);
+        jdbc.update(
+                """
+                INSERT INTO t_dive_measurements (fk_dive_profile_id, depth, elapsed, cns)
+                SELECT :profile, 20, make_interval(mins => n), CASE WHEN n = 65 THEN :cns END
+                FROM generate_series(0, 65) n
+                """,
+                params);
+        if (po2 != null) {
+            jdbc.update(
+                    """
+                    INSERT INTO t_dive_measurement_gas
+                    SELECT pk_dive_measurement_id, :po2, :po2 / 3 FROM t_dive_measurements
+                    WHERE fk_dive_profile_id = :profile
+                    """,
+                    params);
+        }
+    }
+
+    private @Nullable Double averageEndCns() {
+        final var points =
+                statsDataService
+                        .getTimeSeries(user, StatsGranularity.MONTH, StatsFilters.EMPTY, null)
+                        .points();
+        assertThat(points).hasSize(1);
+        return points.getFirst().avgEndCns();
+    }
+
+    @Test
+    void endCnsIsTheHighestRealisticOneNotTheComputerThatStoppedLast() {
+        // A real dive: at ~1.2 bar for 65 min (~31 %) the Shearwater said 29, the Divesoft that
+        // stopped last said 8.
+        final var dive = createDive(1, Instant.parse("2026-12-13T08:00:00Z"), 0.0);
+        addRecording(dive, 0, 1.2, 29.0, "{\"startCns\": 0, \"endCns\": 29}");
+        addRecording(dive, 1, 1.2, 8.0, null);
+
+        assertThat(averageEndCns()).isEqualTo(29.0);
+    }
+
+    @Test
+    void anUnrealisticEndCnsIsLeftOutWhetherTooLowOrTooHigh() {
+        final var tooLow = createDive(1, Instant.parse("2026-12-05T08:00:00Z"), 0.0);
+        addRecording(tooLow, 0, 1.2, 8.0, null);
+        assertThat(averageEndCns()).isNull();
+
+        // 90 % is possible in 65 min, but not at 1.2 bar from a start of 0.
+        final var tooHigh = createDive(2, Instant.parse("2026-12-06T08:00:00Z"), 0.0);
+        addRecording(tooHigh, 0, 1.2, 90.0, "{\"startCns\": 0, \"endCns\": 90}");
+        assertThat(averageEndCns()).isNull();
+
+        // From a start of 50 it is, so residual CNS isn't mistaken for a glitch.
+        final var residual = createDive(3, Instant.parse("2026-12-07T08:00:00Z"), 0.0);
+        addRecording(residual, 0, 1.2, 90.0, "{\"startCns\": 50, \"endCns\": 90}");
+        assertThat(averageEndCns()).isEqualTo(90.0);
+    }
+
+    @Test
+    void withoutAPo2EstimateOnlyAnImpossibleEndCnsIsLeftOut() {
+        final var dive = createDive(1, Instant.parse("2026-12-05T08:00:00Z"), 0.0);
+        addRecording(dive, 0, null, 8.0, null);
+        addRecording(dive, 1, null, 255.0, null);
+
+        assertThat(averageEndCns()).isEqualTo(8.0);
+    }
+
+    @Test
+    void endCnsFallsBackToTheComputersOwnDiveReport() {
+        // Suunto logs CNS only there.
+        final var dive = createDive(1, Instant.parse("2026-12-05T08:00:00Z"), 0.0);
+        addRecording(dive, 0, 0.65, null, "{\"startCns\": 0, \"endCns\": 10.5}");
+
+        assertThat(averageEndCns()).isEqualTo(10.5);
     }
 }

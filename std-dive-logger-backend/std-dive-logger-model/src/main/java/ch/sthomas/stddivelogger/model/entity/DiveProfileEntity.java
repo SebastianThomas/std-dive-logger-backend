@@ -119,7 +119,14 @@ public class DiveProfileEntity {
                 getMeasurementsStream().map(DiveMeasurementEntity::toRecordWithId).toList(),
                 includeMeasurements,
                 decoSettings,
-                getGaps());
+                getGaps(),
+                isTrimResettable());
+    }
+
+    /** Has a saved trim, and every sample came from stored files the trim can be undone from. */
+    public boolean isTrimResettable() {
+        final @Nullable DiveProfileHistoryEntity history = diveProfileHistory;
+        return history != null && history.hasRecordedTrim() && history.isImportFilesComplete();
     }
 
     public List<TimeRange> getGaps() {

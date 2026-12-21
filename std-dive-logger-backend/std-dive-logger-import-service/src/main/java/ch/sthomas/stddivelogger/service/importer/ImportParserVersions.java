@@ -17,11 +17,12 @@ public final class ImportParserVersions {
             case FIT_GARMIN -> 1;
             case FIT_SUUNTO -> 1;
             case JSON_SUUNTO -> 1;
+            // An absent OTU now stays absent instead of 0 - not worth re-deriving every dive for.
             case UDDF_SHEARWATER -> 2;
             case XML_SUBSURFACE -> 1;
             case XML_SHEARWATER -> 3;
             case DL7_SHEARWATER -> 1;
-            case DB_SHEARWATER -> 2;
+            case DB_SHEARWATER -> 3;
         };
     }
 }

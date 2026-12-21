@@ -73,11 +73,16 @@ public final class ProfileReprocessDiff {
                             Map.entry("water density", DecoSettings::waterDensity),
                             Map.entry("start CNS", DecoSettings::startCns),
                             Map.entry("end CNS", DecoSettings::endCns),
-                            Map.entry("start OTU", DecoSettings::startOtu),
-                            Map.entry("end OTU", DecoSettings::endOtu),
+                            Map.entry("start OTU", d -> nonZero(d.startOtu())),
+                            Map.entry("end OTU", d -> nonZero(d.endOtu())),
                             Map.entry("start tissues", DecoSettings::startTissues),
                             Map.entry("end tissues", DecoSettings::endTissues),
                             Map.entry("firmware", DecoSettings::firmware));
+
+    /** UDDF imports used to store an OTU the file doesn't have as 0: losing that is no change. */
+    private static @Nullable Double nonZero(final @Nullable Double otu) {
+        return otu == null || otu == 0 ? null : otu;
+    }
 
     private static final class Tally {
         private int added;

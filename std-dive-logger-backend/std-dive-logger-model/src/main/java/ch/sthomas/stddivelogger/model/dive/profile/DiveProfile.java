@@ -26,9 +26,23 @@ public record DiveProfile(
         // How the device computed this profile's deco / CNS / OTU figures, when the source says.
         @Nullable DecoSettings decoSettings,
         // Sections cut out (see ProfileCuts): no samples, not counted as dive time.
-        List<TimeRange> gaps) {
+        List<TimeRange> gaps,
+        // A saved trim that can be undone from the profile's stored files (see resetTrim).
+        boolean trimResettable) {
     public DiveProfile {
         gaps = List.copyOf(Objects.requireNonNullElse(gaps, List.of()));
+    }
+
+    public DiveProfile(
+            final long id,
+            final DiveComputer diveComputer,
+            final Instant start,
+            final Instant end,
+            final @Nullable List<DiveMeasurementWithId> measurements,
+            final @Nullable DiveProfileSummary summary,
+            final @Nullable DecoSettings decoSettings,
+            final List<TimeRange> gaps) {
+        this(id, diveComputer, start, end, measurements, summary, decoSettings, gaps, false);
     }
 
     public DiveProfile(
@@ -95,10 +109,33 @@ public record DiveProfile(
                 diveComputer,
                 start,
                 end,
+                measurements,
+                includeMeasurements,
+                decoSettings,
+                gaps,
+                false);
+    }
+
+    public DiveProfile(
+            final long id,
+            final DiveComputer diveComputer,
+            final Instant start,
+            final Instant end,
+            final List<DiveMeasurementWithId> measurements,
+            final boolean includeMeasurements,
+            final @Nullable DecoSettings decoSettings,
+            final List<TimeRange> gaps,
+            final boolean trimResettable) {
+        this(
+                id,
+                diveComputer,
+                start,
+                end,
                 includeMeasurements ? measurements : null,
                 getSummary(start, end, measurements, gaps),
                 decoSettings,
-                gaps);
+                gaps,
+                trimResettable);
     }
 
     public static DiveProfileSummary getSummary(
@@ -132,8 +169,19 @@ public record DiveProfile(
                 firstPresent(measurements, DiveMeasurement::n2),
                 lastPresent(measurements, DiveMeasurement::n2),
                 lastPresent(measurements, DiveMeasurement::o2Tox),
-                firstPresent(measurements, DiveMeasurement::cns),
+                startCns(measurements),
                 lastPresent(measurements, DiveMeasurement::cns));
+    }
+
+    /**
+     * The first CNS reading, unless it is the only one: Shearwater's XML, Divesoft and Subsurface
+     * report a single end-of-dive total (stamped on the last sample), which says nothing about the
+     * start.
+     */
+    private static @Nullable Double startCns(final List<DiveMeasurementWithId> measurements) {
+        final var readings =
+                measurements.stream().filter(m -> m.measurement().cns() != null).limit(2).count();
+        return readings > 1 ? firstPresent(measurements, DiveMeasurement::cns) : null;
     }
 
     private static @Nullable Double firstPresent(

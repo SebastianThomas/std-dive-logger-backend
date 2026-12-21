@@ -200,17 +200,17 @@ public class DiveService {
     }
 
     /**
-     * Auto-fills the CCR unit from whichever computer recorded this dive's first profile - an
-     * import reader has no way to know the diver's own CCR units, but if that computer/handset was
-     * already linked to one (see DiveComputer.ccrUnitId, set via
-     * ComputerController#updateDiveComputer), this reproduces what a diver picking that unit
-     * manually would get, automatically. Never touches the dive's own {@code BaseConfiguration},
-     * which is independent of which CCR unit is used.
+     * Auto-fills the CCR units from the computers that recorded this dive's profiles - an import
+     * reader has no way to know the diver's own CCR units, but if that computer/handset was already
+     * linked to one (see DiveComputer.ccrUnitId, set via ComputerController#updateDiveComputer),
+     * this reproduces what a diver picking that unit manually would get, automatically. Never
+     * touches the dive's own {@code BaseConfiguration}, which is independent of which CCR unit is
+     * used.
      *
-     * <p>A no-op whenever there's nothing to infer from: no profiles, an explicit primary CCR unit
-     * already on the configuration (never overridden - the caller's own choice always wins), or the
-     * computer isn't linked to a unit. The link itself is only evaluated at import time - relinking
-     * a computer later doesn't retroactively change dives already saved.
+     * <p>Fills the primary slot, then the secondary one, from each profile's computer in turn. A
+     * set slot is never overridden (the caller's own choice always wins), and an unlinked computer
+     * contributes nothing. The link itself is only evaluated at import time - relinking a computer
+     * later doesn't retroactively change dives already saved.
      */
     // Package-private rather than private so DiveServiceTest can exercise it directly instead of
     // needing to mock the whole saveDive()/createSaveDivePreview() pipeline just to reach it.
@@ -218,37 +218,54 @@ public class DiveService {
             final User user,
             final DiveConfiguration configuration,
             final List<DiveProfileUpload> profiles) {
-        if (configuration.ccrUnit() != null || profiles.isEmpty()) {
+        @Nullable CcrUnit primary = configuration.ccrUnit();
+        @Nullable CcrUnit secondary = configuration.secondaryCcrUnit();
+        boolean changed = false;
+        // Every profile, not just the first - the paired handset is often the second computer.
+        for (final long computerId :
+                profiles.stream().map(DiveProfileUpload::diveComputerId).distinct().toList()) {
+            if (primary != null && secondary != null) {
+                break;
+            }
+            final var linkedCcrUnit =
+                    diveDataService.findCcrUnitLinkedToComputer(computerId).orElse(null);
+            // Defense in depth: the computer<->CCR-unit link is set via ComputerController, which
+            // already scopes both to the caller - but a link only ever means something for the
+            // user who set it, so never adopt one belonging to someone else.
+            if (linkedCcrUnit == null
+                    || linkedCcrUnit.userId() != user.id()
+                    || isSameUnit(linkedCcrUnit, primary)
+                    || isSameUnit(linkedCcrUnit, secondary)) {
+                continue;
+            }
+            if (primary == null) {
+                primary = linkedCcrUnit;
+            } else {
+                secondary = linkedCcrUnit;
+            }
+            changed = true;
+            logger.info(
+                    "Inferred CCR unit {} for user {} from dive computer {}",
+                    linkedCcrUnit.id(),
+                    user.id(),
+                    computerId);
+        }
+        if (!changed) {
             return configuration;
         }
-        final var linkedCcrUnit =
-                diveDataService
-                        .findCcrUnitLinkedToComputer(profiles.getFirst().diveComputerId())
-                        .orElse(null);
-        if (linkedCcrUnit == null) {
-            return configuration;
-        }
-        // Defense in depth: the computer<->CCR-unit link is set via ComputerController, which
-        // already scopes both the computer and the unit to the caller - this should be
-        // unreachable in practice, but a link is only ever meaningful for the user who set it, so
-        // never adopt one belonging to someone else regardless of how it got here.
-        if (linkedCcrUnit.userId() != user.id()) {
-            return configuration;
-        }
-        logger.info(
-                "Inferred CCR unit {} for user {} from dive computer {}",
-                linkedCcrUnit.id(),
-                user.id(),
-                profiles.getFirst().diveComputerId());
         return new DiveConfiguration(
                 configuration.suit(),
                 configuration.base(),
                 configuration.weight(),
                 configuration.weightFeeling(),
                 configuration.cylinders(),
-                linkedCcrUnit,
-                configuration.secondaryCcrUnit(),
+                primary,
+                secondary,
                 configuration.adHocSuitType());
+    }
+
+    private static boolean isSameUnit(final CcrUnit unit, final @Nullable CcrUnit other) {
+        return other != null && Objects.equals(unit.id(), other.id());
     }
 
     public SimplifiedDive addProfile(

@@ -644,11 +644,21 @@ public class DiveEntity {
         }
         return switch (rule) {
             case CCR ->
-                    configuration != null
-                            && (configuration.getCcrUnitEntity() != null
-                                    || configuration.getSecondaryCcrUnitEntity() != null);
+                    (configuration != null
+                                    && (configuration.getCcrUnitEntity() != null
+                                            || configuration.getSecondaryCcrUnitEntity() != null))
+                            || hasClosedCircuitSamples();
             case DECO -> hasDeco();
         };
+    }
+
+    // A computer that logged the loop as closed (Shearwater/Divesoft CC mode) - a CCR dive even
+    // when no unit is set, e.g. a handset that isn't paired with one.
+    private boolean hasClosedCircuitSamples() {
+        return profiles != null
+                && profiles.stream()
+                        .flatMap(DiveProfileEntity::getMeasurementsStream)
+                        .anyMatch(m -> m.getMode() == DiveMode.CC);
     }
 
     // Each DecoStop.seconds() is a remaining-time-at-this-point reading (FIT's next_stop_time,

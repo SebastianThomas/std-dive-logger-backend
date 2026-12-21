@@ -157,6 +157,29 @@ public class DiveServiceTest {
         assertNull(result.ccrUnit());
     }
 
+    @Test
+    void inferConfigurationFromComputerUsesALaterProfilesPairedComputer() {
+        // The rebreather's handset recorded the second profile, a plain OC computer the first.
+        final var linkedUnit = new CcrUnit(5L, 1L, "rEvo", "", false, CcrMountPosition.SIDEMOUNT);
+        final var diveDataService = mock(DiveDataService.class);
+        when(diveDataService.findCcrUnitLinkedToComputer(41L)).thenReturn(Optional.empty());
+        when(diveDataService.findCcrUnitLinkedToComputer(42L)).thenReturn(Optional.of(linkedUnit));
+        final var service =
+                new DiveService(
+                        diveDataService,
+                        mock(ObjectStorageService.class),
+                        mock(UserDataService.class));
+
+        final var result =
+                service.inferConfigurationFromComputer(
+                        USER,
+                        DiveConfiguration.createEmpty(USER),
+                        List.of(profileOnComputer(41), profileOnComputer(42)));
+
+        assertSame(linkedUnit, result.ccrUnit());
+        assertNull(result.secondaryCcrUnit());
+    }
+
     private static DiveSiteWithDives<DiveSite> siteWithDives(final long id, final int diveCount) {
         final var site = new DiveSite(id, "Site " + id, 0.0, 0.0);
         final var diveInfo =

@@ -15,6 +15,7 @@ import ch.sthomas.stddivelogger.model.dive.profile.TimeRange;
 import ch.sthomas.stddivelogger.model.dive.profile.measurement.DiveMeasurement;
 import ch.sthomas.stddivelogger.model.dive.profile.measurement.DiveMeasurementWithId;
 import ch.sthomas.stddivelogger.model.entity.UserEntity;
+import ch.sthomas.stddivelogger.model.exception.ForbiddenException;
 import ch.sthomas.stddivelogger.model.geometry.Location;
 import ch.sthomas.stddivelogger.model.importfile.ImportFileScope;
 import ch.sthomas.stddivelogger.model.importfile.ImportedDiveField;
@@ -50,6 +51,7 @@ import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
+import java.util.NoSuchElementException;
 import java.util.Objects;
 import java.util.Set;
 
@@ -547,6 +549,109 @@ class ImportFileRetentionIntegrationTest {
         diveService.resetAlignedProfiles(user, (int) diveId, Set.of(profile.id()));
 
         assertThat(samples(user, diveId)).isEqualTo(before);
+    }
+
+    @Test
+    void aSavedTrimAndCutAreUndoneFromTheStoredFileAndNotReappliedLater() throws IOException {
+        final var user = user("files-it-20@test.ch", true);
+        final var diveId =
+                importAndCommit(user, "suunto-eon-core-dive-1-deco.json", "Files 20", SOMEWHERE);
+        final var profile = dive(user, diveId).profiles().getFirst();
+        final var whole = samples(user, diveId);
+        assertThat(profile.trimResettable()).isFalse();
+        // A start past the descent, a cut and an end: every kind of saved trim at once.
+        diveService.trimProfile(
+                user,
+                diveId,
+                profile.id(),
+                at(profile, 0.3),
+                at(profile, 0.9),
+                List.of(new TimeRange(at(profile, 0.5), at(profile, 0.6))));
+        final var trimmed = dive(user, diveId).profiles().getFirst();
+        assertThat(trimmed.trimResettable()).isTrue();
+        assertThat(trimmed.gaps()).hasSize(1);
+
+        reprocessService.resetTrim(user, diveId, profile.id());
+
+        final var reset = dive(user, diveId);
+        assertThat(samples(user, diveId)).isEqualTo(whole);
+        assertThat(reset.profiles().getFirst().gaps()).isEmpty();
+        assertThat(reset.profiles().getFirst().trimResettable()).isFalse();
+        assertThat(reset.summary().start()).isEqualTo(profile.start());
+        final var result = reprocessProfile(profile.id());
+        assertThat(result.applied()).isZero();
+        assertThat(reprocessService.listOpen(user)).isEmpty();
+        assertThat(samples(user, diveId)).isEqualTo(whole);
+    }
+
+    @Test
+    void undoingATrimKeepsTheAlignmentAndResettingItAfterwardsRestoresTheFilesClock()
+            throws IOException {
+        final var user = user("files-it-21@test.ch", true);
+        final var diveId =
+                importAndCommit(user, "suunto-eon-core-dive-1-deco.json", "Files 21", SOMEWHERE);
+        final var profile = dive(user, diveId).profiles().getFirst();
+        final var whole = samples(user, diveId);
+        diveService.trimProfile(user, diveId, profile.id(), at(profile, 0.2), null, List.of());
+        final var trimmed = dive(user, diveId).profiles().getFirst();
+        final var drift = Duration.ofMinutes(10);
+        diveService.alignProfilesManualToTime(
+                user, Set.of(profile.id()), diveId, trimmed.start().plus(drift));
+
+        reprocessService.resetTrim(user, diveId, profile.id());
+
+        assertThat(samples(user, diveId))
+                .extracting(DiveMeasurement::time)
+                .isEqualTo(whole.stream().map(m -> m.time().plus(drift)).toList());
+        diveService.resetAlignedProfiles(user, (int) diveId, Set.of(profile.id()));
+        assertThat(samples(user, diveId)).isEqualTo(whole);
+    }
+
+    @Test
+    void aTrimIsNotResettableWithoutTheStoredFileOrWithoutATrimOrForAnotherDiver()
+            throws IOException {
+        final var unkept = user("files-it-22@test.ch", false);
+        final var unkeptDive =
+                importAndCommit(unkept, "suunto-eon-core-dive-1-deco.json", "Files 22", SOMEWHERE);
+        final var unkeptProfile = dive(unkept, unkeptDive).profiles().getFirst();
+        diveService.trimProfile(
+                unkept, unkeptDive, unkeptProfile.id(), at(unkeptProfile, 0.2), null, List.of());
+        assertThat(dive(unkept, unkeptDive).profiles().getFirst().trimResettable()).isFalse();
+        assertThatThrownBy(() -> reprocessService.resetTrim(unkept, unkeptDive, unkeptProfile.id()))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("reimport the original file");
+
+        final var kept = user("files-it-23@test.ch", true);
+        final var keptDive =
+                importAndCommit(kept, "suunto-eon-core-dive-2-nodeco.json", "Files 23", SOMEWHERE);
+        final var keptProfile = profileId(kept, keptDive);
+        assertThatThrownBy(() -> reprocessService.resetTrim(kept, keptDive, keptProfile))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("no saved trim");
+        assertThatThrownBy(() -> reprocessService.resetTrim(unkept, keptDive, keptProfile))
+                .isInstanceOf(ForbiddenException.class);
+        assertThatThrownBy(() -> reprocessService.resetTrim(kept, keptDive, unkeptProfile.id()))
+                .isInstanceOf(NoSuchElementException.class);
+    }
+
+    @Test
+    void reimportingTheFileAfterATrimIsNotTrimmedAgainByALaterReprocessing() throws IOException {
+        final var user = user("files-it-24@test.ch", true);
+        final var diveId =
+                importAndCommit(user, "suunto-eon-core-dive-1-deco.json", "Files 24", SOMEWHERE);
+        final var profile = dive(user, diveId).profiles().getFirst();
+        final var whole = samples(user, diveId);
+        diveService.trimProfile(
+                user, diveId, profile.id(), null, profile.end().minusSeconds(60), List.of());
+
+        refine(user, diveId, "suunto-eon-core-dive-1-deco.json");
+        assertThat(samples(user, diveId)).isEqualTo(whole);
+        final var result = reprocessProfile(profile.id());
+
+        assertThat(result.conflicts()).isZero();
+        assertThat(reprocessService.listOpen(user)).isEmpty();
+        assertThat(samples(user, diveId)).isEqualTo(whole);
+        assertThat(dive(user, diveId).profiles().getFirst().trimResettable()).isFalse();
     }
 
     @Test

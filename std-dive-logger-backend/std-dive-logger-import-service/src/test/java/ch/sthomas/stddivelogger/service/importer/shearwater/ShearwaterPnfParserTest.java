@@ -57,9 +57,9 @@ class ShearwaterPnfParserTest {
     @Test
     void readsNdlWhenNotInDecoAndAStopWhenItIs() {
         final var ndl =
-                new ShearwaterPnfTestLogs.Sample(18.0, 12, 0, 25, 3, 21, 0, 0.6, 0, 0.02, false);
+                new ShearwaterPnfTestLogs.Sample(18.0, 12, 0, 25, 3, 21, 0, 0.6, 0, 2, false);
         final var deco =
-                new ShearwaterPnfTestLogs.Sample(40.0, 8, 6, 12, 21, 21, 35, 1.2, 0, 0.11, false);
+                new ShearwaterPnfTestLogs.Sample(40.0, 8, 6, 12, 21, 21, 35, 1.2, 0, 11, false);
         final var log = parse(List.of(ndl, deco));
 
         final var first = log.samples().getFirst();
@@ -75,7 +75,7 @@ class ShearwaterPnfParserTest {
         assertThat(second.timeToSurface()).isEqualTo(Duration.ofMinutes(21));
         assertThat(second.o2Percent()).isEqualTo(21);
         assertThat(second.heliumPercent()).isEqualTo(35);
-        assertThat(second.cns()).isEqualTo(0.11);
+        assertThat(second.cns()).isEqualTo(11.0);
     }
 
     @Test

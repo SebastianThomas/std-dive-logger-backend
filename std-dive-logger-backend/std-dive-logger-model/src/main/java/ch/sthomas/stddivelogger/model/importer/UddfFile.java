@@ -42,6 +42,7 @@ import java.text.MessageFormat;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.*;
+import java.util.stream.Stream;
 
 @JsonIgnoreProperties(ignoreUnknown = true)
 @JsonRootName("uddf")
@@ -549,7 +550,7 @@ public record UddfFile(
     record UddfSample(
             @JacksonXmlProperty(localName = "batterychargecondition") double battery,
             @JacksonXmlProperty(localName = "calculatedpo2") @Nullable Double calcPO2,
-            int cns,
+            @Nullable Integer cns,
             @JacksonXmlElementWrapper(useWrapping = false)
                     @JacksonXmlProperty(localName = "decostop")
                     @Nullable List<UddfDecoStop> decoStop,
@@ -560,7 +561,7 @@ public record UddfFile(
             @JacksonXmlProperty(localName = "measuredpo2") @Nullable Double measuredPO2,
             @JacksonXmlProperty(localName = "divemode") @Nullable UddfDiveMode diveMode,
             @JacksonXmlProperty(localName = "nodecotime") int ndl,
-            @JacksonXmlProperty(localName = "otu") double otu,
+            @JacksonXmlProperty(localName = "otu") @Nullable Double otu,
             @JacksonXmlProperty(localName = "setpo2") @Nullable Double setPO2,
             @JacksonXmlProperty(localName = "remainingo2time") double remainingO2Seconds,
             @Nullable UddfSwitchMix switchmix,
@@ -569,7 +570,8 @@ public record UddfFile(
         public Pair<DiveMeasurement, Gas> toRecord(
                 final Instant start,
                 final List<UddfGasMix> mixes,
-                @Nullable final Gas previousGas) {
+                @Nullable final Gas previousGas,
+                final @Nullable Double cnsWhenOmitted) {
             final var gas =
                     Optional.ofNullable(switchmix)
                             .flatMap(mix ->
@@ -605,7 +607,7 @@ public record UddfFile(
                             // completely different value. Left null until a real gf field exists.
                             null,
                             null,
-                            (double) cns,
+                            cns != null ? Double.valueOf(cns) : cnsWhenOmitted,
                             toMode(diveMode),
                             // UDDF has no time-to-surface field. The decostop durations are the
                             // stop time, not TTS (which includes the ascent), so nothing is
@@ -709,9 +711,8 @@ public record UddfFile(
 
     /**
      * The file's {@code <decomodel>} (algorithm + gradient factors), the dive's surface pressure
-     * and the device's CNS / OTU. UDDF's per-waypoint CNS/OTU are plain numbers that read as 0 when
-     * a waypoint omits them, so the end figures are each series' maximum - both only ever grow
-     * during a dive.
+     * and the device's CNS / OTU: the end figure is the series' maximum, as both only grow during a
+     * dive. A series no waypoint carries (Shearwater exports no OTU) stays null, not 0.
      */
     public @Nullable DecoSettings exportDecoSettings(final int entry) {
         final var details = new DecoSettings.Details();
@@ -744,11 +745,13 @@ public record UddfFile(
         Double endCns = null;
         Double startOtu = null;
         Double endOtu = null;
-        if (!waypoints.isEmpty()) {
-            startCns = (double) waypoints.getFirst().cns();
-            endCns = waypoints.stream().mapToDouble(UddfSample::cns).max().orElse(0);
-            startOtu = waypoints.getFirst().otu();
-            endOtu = waypoints.stream().mapToDouble(UddfSample::otu).max().orElse(0);
+        if (waypoints.stream().anyMatch(w -> w.cns() != null)) {
+            startCns = Optional.ofNullable(waypoints.getFirst().cns()).orElse(0).doubleValue();
+            endCns = maxOf(waypoints.stream().map(UddfSample::cns));
+        }
+        if (waypoints.stream().anyMatch(w -> w.otu() != null)) {
+            startOtu = Optional.ofNullable(waypoints.getFirst().otu()).orElse(0.0);
+            endOtu = maxOf(waypoints.stream().map(UddfSample::otu));
         }
         String implementation = null;
         if (diver != null && diver.owner != null && diver.owner.equipment != null) {
@@ -779,6 +782,10 @@ public record UddfFile(
                 details.build());
     }
 
+    private static double maxOf(final Stream<? extends @Nullable Number> values) {
+        return values.filter(Objects::nonNull).mapToDouble(Number::doubleValue).max().orElse(0);
+    }
+
     public String exportDiveComputerSerialNumber() {
         if (diver.owner.equipment == null) {
             return "Unknown Dive Computer Serial Number";
@@ -791,8 +798,14 @@ public record UddfFile(
         final var measurements = dive.samples.waypoint;
         final var list = new ArrayList<DiveMeasurement>(measurements.size());
         Gas previousGas = null;
+        // Shearwater omits <cns> while it is still 0, so it reads 0 until the first reading - but
+        // stays unknown on a dive that never reports CNS at all.
+        Double cnsWhenOmitted = measurements.stream().anyMatch(m -> m.cns() != null) ? 0.0 : null;
         for (final var m : measurements) {
-            final var res = m.toRecord(getStart(dive), gasDefinitions, previousGas);
+            if (m.cns() != null) {
+                cnsWhenOmitted = null;
+            }
+            final var res = m.toRecord(getStart(dive), gasDefinitions, previousGas, cnsWhenOmitted);
             list.add(res.getLeft());
             previousGas = res.getRight();
         }

@@ -92,6 +92,31 @@ class UddfReaderServiceTest {
         }
     }
 
+    @Test
+    void keepsTheDevicesCnsAndLeavesUnreportedOtuUnknown() throws IOException {
+        // Shearwater's UDDF has no <otu>, and omits <cns> while it is still 0.
+        final var settings =
+                Objects.requireNonNull(fixture("shearwater-perdix2.uddf").exportDecoSettings(0));
+
+        assertThat(settings.startCns()).isEqualTo(0.0);
+        assertThat(settings.endCns()).isEqualTo(6.0);
+        assertThat(settings.startOtu()).isNull();
+        assertThat(settings.endOtu()).isNull();
+    }
+
+    @Test
+    void aDiveThatNeverReportsCnsHasNoneRatherThanZero() throws IOException {
+        final var settings =
+                Objects.requireNonNull(
+                        fixture(
+                                        "shearwater-perdix2.uddf",
+                                        xml -> xml.replaceAll("<cns>[^<]*</cns>", ""))
+                                .exportDecoSettings(0));
+
+        assertThat(settings.startCns()).isNull();
+        assertThat(settings.endCns()).isNull();
+    }
+
     private static UddfFile fixture(final String name) throws IOException {
         return fixture(name, xml -> xml);
     }

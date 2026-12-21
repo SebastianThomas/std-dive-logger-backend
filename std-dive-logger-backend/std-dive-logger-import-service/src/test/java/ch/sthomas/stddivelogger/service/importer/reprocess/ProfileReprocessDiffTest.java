@@ -70,6 +70,36 @@ class ProfileReprocessDiffTest {
                 Map.of());
     }
 
+    private static DecoSettings withOtu(final @Nullable Double endOtu) {
+        return new DecoSettings(
+                null, null, null, null, null, null, null, null, null, endOtu, endOtu, null, null,
+                null, Map.of());
+    }
+
+    @Test
+    void losingAZeroOtuPlaceholderIsNoChangeButLosingARealOneIs() {
+        final var samples = List.of(sample(0, 10, null));
+
+        assertThat(
+                        ProfileReprocessDiff.compare(
+                                        samples,
+                                        withOtu(0.0),
+                                        samples,
+                                        withOtu(null),
+                                        Duration.ZERO)
+                                .outcome())
+                .isEqualTo(ProfileReprocessDiff.Outcome.IDENTICAL);
+        assertThat(
+                        ProfileReprocessDiff.compare(
+                                        samples,
+                                        withOtu(12.0),
+                                        samples,
+                                        withOtu(null),
+                                        Duration.ZERO)
+                                .outcome())
+                .isEqualTo(ProfileReprocessDiff.Outcome.CHANGED);
+    }
+
     private static ProfileReprocessDiff.Result compare(
             final List<DiveMeasurement> current, final List<DiveMeasurement> proposed) {
         return ProfileReprocessDiff.compare(current, null, proposed, null, Duration.ZERO);

@@ -169,6 +169,10 @@ public class DiveMeasurementEntity {
         return depth;
     }
 
+    public @Nullable DiveMode getMode() {
+        return mode;
+    }
+
     public @Nullable Integer getTimeToSurfaceSeconds() {
         return timeToSurfaceSeconds;
     }
