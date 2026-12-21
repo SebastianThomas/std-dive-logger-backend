@@ -6,6 +6,14 @@ resources:
   # Off-site standby on the Pi. Dev only for now - prod gets its own copy of
   # this file when that namespace exists.
   - cluster-dr.yaml
+  # Nightly pg_dump of both databases onto the Pi.
+  - db-dump.yaml
+configMapGenerator:
+  - name: std-dive-logger-db-dump
+    files:
+      - db-dump.sh
+    # Stable name, or every script change would leave an old ConfigMap behind.
+    options: { disableNameSuffixHash: true }
 patches:
   # Only the dev Cluster has a standby, so only it keeps extra WAL for it. The default 512MB lasts about
   # 2.7 h (a segment is forced every 5 min), and a longer Pi outage means a re-clone; 10GB is about 2 days.

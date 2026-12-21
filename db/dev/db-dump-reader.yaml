@@ -1,0 +1,38 @@
+---
+# Not part of the kustomization: apply by hand to copy dumps off the Pi (../README.md). Stops after 1 h.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: db-dump-reader
+spec:
+  restartPolicy: Never
+  activeDeadlineSeconds: 3600
+  automountServiceAccountToken: false
+  nodeSelector:
+    homelab.sthomas.ch/location: home
+  tolerations:
+    - key: homelab.sthomas.ch/edge
+      operator: Equal
+      value: "true"
+      effect: NoSchedule
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 26
+    runAsGroup: 26
+    seccompProfile: { type: RuntimeDefault }
+  containers:
+    - name: reader
+      image: ghcr.io/cloudnative-pg/postgresql:18.7-202612210809-minimal-trixie@sha256:ab3f69f6704b134a409636e74c0f7f6c6550826511687d9ae720ff0488612da0
+      command: [sleep, "3600"]
+      securityContext:
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: true
+        capabilities: { drop: [ALL] }
+      resources:
+        requests: { cpu: 10m, memory: 16Mi }
+        limits: { memory: 64Mi }
+      volumeMounts:
+        - { name: dumps, mountPath: /dumps, readOnly: true }
+  volumes:
+    - name: dumps
+      persistentVolumeClaim: { claimName: std-dive-logger-db-dumps }
