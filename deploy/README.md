@@ -130,6 +130,10 @@ Accounts that opt in keep their uploaded dive files on one shared `local-path` v
   Registry* succeeds for a `v*` tag reachable from `main`; manual dispatch
   (`target` + `tag`) for prod or a redeploy. The dev job also reconciles the
   private analytics Tailnet key and TLS certificate before application rollout.
+  Services roll out **one at a time** (`ws` first, order in the step's `ORDER`): the
+  next one starts only once the previous one is ready and its old pod is gone, since
+  five JVM pairs at once run the node out of memory. A failure stops there and leaves
+  the remaining services on their old version. Dev and prod deploys take turns.
 - **`mvn_docker_image.yml`** (existing) — builds the 4 Jib images on a `v*` tag.
 
 See [Private analytics dashboard](analytics-dashboard.md) for the integrated dev

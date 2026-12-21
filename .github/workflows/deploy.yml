@@ -91,6 +91,10 @@ jobs:
     if: needs.gate.outputs.proceed == 'true'
     runs-on: ubuntu-latest
     environment: ${{ needs.gate.outputs.target }}
+    # Dev and prod share the node, so they take turns too.
+    concurrency:
+      group: deploy-cluster
+      cancel-in-progress: false
     steps:
       - uses: actions/checkout@v7
         with:
@@ -141,23 +145,74 @@ jobs:
           kubectl -n std-dive-logger-dev apply -k std-dive-logger-backend/std-dive-logger-analytics/manifests/setup
           kubectl -n std-dive-logger-dev wait --for=condition=Ready certificate/analytics-tailnet-tls --timeout=300s
 
-      - uses: SebastianThomas/homelab-actions/kube-deploy@v1
-        with:
-          server: ${{ secrets.KUBE_API }}
-          ca: ${{ secrets.KUBE_CA }}
-          token: ${{ secrets.KUBE_TOKEN }}
-          namespace: std-dive-logger-${{ needs.gate.outputs.target }}
-          manifests: deploy/${{ needs.gate.outputs.target }}
-          images: |
-            WS_IMAGE=${{ secrets.container_registry_username }}/std-dive-logger-ws:${{ needs.gate.outputs.ref }}
-            IMPORT_WS_IMAGE=${{ secrets.container_registry_username }}/std-dive-logger-import-ws:${{ needs.gate.outputs.ref }}
-            AUTOCOMPLETE_IMAGE=${{ secrets.container_registry_username }}/std-dive-logger-autocomplete:${{ needs.gate.outputs.ref }}
-            ANALYTICS_IMAGE=${{ secrets.container_registry_username }}/std-dive-logger-analytics:${{ needs.gate.outputs.ref }}
-            GAS_TRACKER_IMAGE=${{ secrets.container_registry_username }}/std-dive-gas-tracker:${{ needs.gate.outputs.ref }}
-          rollouts: >-
-            deployment/std-dive-logger-ws
-            deployment/std-dive-logger-import-ws
-            deployment/std-dive-logger-autocomplete
-            deployment/std-dive-logger-analytics
-            deployment/std-dive-gas-tracker
-          rollout-timeout: 420s
+      # Not kube-deploy: it applies all Deployments at once, so every old and new JVM runs side
+      # by side and the node runs out of memory. The kube-secret step wrote the kubeconfig.
+      - name: Roll out the services one at a time
+        env:
+          TARGET: ${{ needs.gate.outputs.target }}
+          NS: std-dive-logger-${{ needs.gate.outputs.target }}
+          WS_IMAGE: ${{ secrets.container_registry_username }}/std-dive-logger-ws:${{ needs.gate.outputs.ref }}
+          IMPORT_WS_IMAGE: ${{ secrets.container_registry_username }}/std-dive-logger-import-ws:${{ needs.gate.outputs.ref }}
+          AUTOCOMPLETE_IMAGE: ${{ secrets.container_registry_username }}/std-dive-logger-autocomplete:${{ needs.gate.outputs.ref }}
+          ANALYTICS_IMAGE: ${{ secrets.container_registry_username }}/std-dive-logger-analytics:${{ needs.gate.outputs.ref }}
+          GAS_TRACKER_IMAGE: ${{ secrets.container_registry_username }}/std-dive-gas-tracker:${{ needs.gate.outputs.ref }}
+          # ws first: it runs the Flyway migrations. Deployments not listed here go last.
+          ORDER: >-
+            std-dive-logger-ws
+            std-dive-logger-import-ws
+            std-dive-logger-autocomplete
+            std-dive-logger-analytics
+            std-dive-gas-tracker
+          ROLLOUT_TIMEOUT: 420s
+        run: |
+          set -euo pipefail
+          out=$(mktemp -d)
+          mkdir "$out/all" "$out/deployments"
+          kubectl kustomize "deploy/$TARGET" -o "$out/all"   # one file per resource
+          for f in "$out"/all/apps_v1_deployment_*.yaml; do
+            name=${f##*/apps_v1_deployment_}
+            mv "$f" "$out/deployments/$name"
+          done
+
+          apply() {
+            envsubst '$WS_IMAGE $IMPORT_WS_IMAGE $AUTOCOMPLETE_IMAGE $ANALYTICS_IMAGE $GAS_TRACKER_IMAGE' |
+              kubectl -n "$NS" apply -f -
+          }
+
+          # "rollout status" returns while the old pod is still shutting down.
+          wait_for_old_pods() {
+            local left
+            for _ in {1..45}; do
+              left=$(kubectl -n "$NS" get pods -l "app=$1" \
+                -o jsonpath='{range .items[?(@.metadata.deletionTimestamp)]}{.metadata.name} {end}')
+              [ -n "$left" ] || return 0
+              sleep 2
+            done
+            echo "::error::old pods of $1 are still shutting down: $left"
+            return 1
+          }
+
+          roll_out() {
+            echo "::group::$1"
+            apply < "$out/deployments/$1.yaml"
+            kubectl -n "$NS" rollout status "deployment/$1" --timeout="$ROLLOUT_TIMEOUT"
+            wait_for_old_pods "$1"
+            rm "$out/deployments/$1.yaml"
+            echo "::endgroup::"
+          }
+
+          # Config, services, routes and volumes first: they start no pods.
+          for f in "$out"/all/*.yaml; do echo '---'; cat "$f"; done | apply
+
+          # A failure stops here, so the services after it keep their running version.
+          for name in $ORDER; do
+            if [ -f "$out/deployments/$name.yaml" ]; then
+              roll_out "$name"
+            else
+              echo "::notice::$name is not part of this version - skipped"
+            fi
+          done
+          for f in "$out"/deployments/*.yaml; do
+            [ -e "$f" ] || continue
+            roll_out "$(basename "$f" .yaml)"
+          done
