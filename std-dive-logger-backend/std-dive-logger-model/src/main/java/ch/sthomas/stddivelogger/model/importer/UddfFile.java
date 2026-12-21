@@ -20,6 +20,7 @@ import ch.sthomas.stddivelogger.model.user.User;
 import ch.sthomas.stddivelogger.utils.FileValidator;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import com.fasterxml.jackson.annotation.JsonRootName;
 import com.google.common.collect.MoreCollectors;
 import com.vdurmont.semver4j.Semver;
 
@@ -35,7 +36,6 @@ import org.slf4j.LoggerFactory;
 
 import tools.jackson.dataformat.xml.annotation.JacksonXmlElementWrapper;
 import tools.jackson.dataformat.xml.annotation.JacksonXmlProperty;
-import tools.jackson.dataformat.xml.annotation.JacksonXmlRootElement;
 
 import java.math.BigDecimal;
 import java.text.MessageFormat;
@@ -44,7 +44,7 @@ import java.time.Instant;
 import java.util.*;
 
 @JsonIgnoreProperties(ignoreUnknown = true)
-@JacksonXmlRootElement(localName = "uddf")
+@JsonRootName("uddf")
 public record UddfFile(
         String version,
         UddfGenerator generator,
