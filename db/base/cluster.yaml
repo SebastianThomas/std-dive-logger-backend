@@ -58,9 +58,10 @@ spec:
         ensure: present
         login: true
         passwordSecret: { name: std-dive-gas-tracker-db-credentials }
+  # Requests = limits: "Guaranteed", so when memory runs out every other pod is killed first.
   resources:
-    requests: { cpu: 50m, memory: 512Mi }
-    limits: { memory: 1024Mi }
+    requests: { cpu: 1, memory: 768Mi }
+    limits: { cpu: 1, memory: 768Mi }
   # 0 = straight to fast shutdown; the 180 s default outlasts the node's 30 s shutdown budget.
   smartShutdownTimeout: 0
   # Keep: Ubuntu 26.04's AppArmor blocks Postgres' SIGURG wake-ups, see homelab-infra docs/postgres-apparmor.md.
