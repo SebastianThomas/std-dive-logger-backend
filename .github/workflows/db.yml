@@ -16,7 +16,7 @@ on:
           - dev
           - prod
       tag:
-        description: Tag/ref to read the db/ manifests from (e.g. v1.2.3)
+        description: Release tag to read the db/ manifests from (e.g. v1.2.3)
         required: true
         type: string
 
@@ -25,9 +25,19 @@ jobs:
     runs-on: ubuntu-latest
     environment: ${{ inputs.environment }}
     steps:
+      # A branch moves; only a release tag says later what was applied.
+      - name: Require a release tag
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::'$TAG' is not a release tag (e.g. v1.2.3)"
+            exit 1
+          fi
+
       - uses: actions/checkout@v7
         with:
-          ref: ${{ inputs.tag }}
+          ref: refs/tags/${{ inputs.tag }}
 
       - uses: SebastianThomas/homelab-actions/headscale-connect@v1
         with:
