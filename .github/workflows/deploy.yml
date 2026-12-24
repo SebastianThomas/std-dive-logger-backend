@@ -21,7 +21,7 @@ on:
           - dev
           - prod
       tag:
-        description: Tag to deploy (images must already be built, e.g. v1.2.3)
+        description: Release tag to deploy (images must already be built, e.g. v1.2.3)
         required: true
         type: string
 
@@ -61,10 +61,21 @@ jobs:
               echo "run=false" >> "$GITHUB_OUTPUT"
             fi
           fi
+      # A branch moves; only a release tag says later what was deployed.
+      - name: Require a release tag
+        if: steps.pre.outputs.run == 'true'
+        env:
+          TAG: ${{ steps.pre.outputs.ref }}
+        run: |
+          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::'$TAG' is not a release tag (e.g. v1.2.3)"
+            exit 1
+          fi
+
       - if: steps.pre.outputs.run == 'true'
         uses: actions/checkout@v7
         with:
-          ref: ${{ steps.pre.outputs.ref }}
+          ref: refs/tags/${{ steps.pre.outputs.ref }}
           fetch-depth: 0
       - id: check
         if: steps.pre.outputs.run == 'true'
@@ -98,7 +109,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: ${{ needs.gate.outputs.ref }}
+          ref: refs/tags/${{ needs.gate.outputs.ref }}
 
       - uses: SebastianThomas/homelab-actions/headscale-connect@v1
         with:
