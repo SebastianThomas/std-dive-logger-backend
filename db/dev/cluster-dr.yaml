@@ -21,6 +21,7 @@ metadata:
   name: std-dive-logger-db-dr
 spec:
   instances: 1
+  enablePDB: false
 
   # Must match the source exactly - physical replication ships disk pages.
   imageCatalogRef:
